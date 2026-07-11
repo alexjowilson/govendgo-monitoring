@@ -5,7 +5,6 @@ Usage:
     robot --listener listeners/result_writer.py tests/
 """
 
-import time
 import sys
 import os
 
@@ -14,26 +13,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from resources.supabase_keywords import write_test_result
 
-ROBOT_LISTENER_API_VERSION = 2
-
 
 class result_writer:
-    def __init__(self):
-        self._start_times = {}
+    # Listener API v3: end_test receives (data, result) model objects.
+    ROBOT_LISTENER_API_VERSION = 3
 
-    def start_test(self, name, attrs):
-        self._start_times[name] = time.time()
-
-    def end_test(self, name, attrs):
-        start = self._start_times.pop(name, time.time())
-        duration_ms = int((time.time() - start) * 1000)
-        status = getattr(attrs, "status", "UNKNOWN")
-        message = getattr(attrs, "message", "")
-        # Ensure test_name is a plain string for JSON serialization
-        if hasattr(name, 'name'):
-            test_name = str(name.name)
-        else:
-            test_name = str(name)
+    def end_test(self, data, result):
+        test_name = str(data.name)
+        status = getattr(result, "status", "UNKNOWN")
+        message = getattr(result, "message", "") or ""
+        duration_ms = int(getattr(result, "elapsedtime", 0))
 
         try:
             write_test_result(

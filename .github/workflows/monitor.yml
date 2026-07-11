@@ -5,6 +5,9 @@ on:
     - cron: '*/30 * * * *'   # every 30 minutes
   workflow_dispatch:           # allow manual trigger from GitHub UI
 
+permissions:
+  contents: read               # workflow only needs to check out code
+
 jobs:
   monitor:
     runs-on: ubuntu-latest

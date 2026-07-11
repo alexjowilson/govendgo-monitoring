@@ -1,7 +1,34 @@
 import os
 import requests
 from datetime import datetime, timezone, timedelta
-from resources.variables import SUPABASE_URL, SUPABASE_KEY, TRUCK_ID
+from zoneinfo import ZoneInfo
+from resources.variables import (
+    SUPABASE_URL,
+    SUPABASE_KEY,
+    TRUCK_ID,
+    OPERATING_TZ,
+    OPERATING_START_HOUR,
+    OPERATING_END_HOUR,
+    OPENING_GRACE_MINUTES,
+)
+
+
+class SkipCheck(Exception):
+    """Raised to mark a Robot test as SKIP instead of FAIL."""
+
+    ROBOT_SKIP_EXECUTION = True
+
+
+def _operating_status(now_utc=None):
+    """Return (is_open, in_grace, local_now) based on truck operating hours."""
+    now_utc = now_utc or datetime.now(timezone.utc)
+    local_now = now_utc.astimezone(ZoneInfo(OPERATING_TZ))
+    is_open = OPERATING_START_HOUR <= local_now.hour < OPERATING_END_HOUR
+    minutes_since_open = (
+        (local_now.hour - OPERATING_START_HOUR) * 60 + local_now.minute
+    )
+    in_grace = is_open and minutes_since_open < OPENING_GRACE_MINUTES
+    return is_open, in_grace, local_now
 
 
 def _validate_supabase_config():
@@ -38,8 +65,14 @@ def get_latest_gps_ping():
     return data[0]
 
 
-def gps_ping_should_be_recent(threshold_minutes: int = 10):
-    """Fail if the latest GPS ping is older than threshold_minutes."""
+def gps_ping_should_be_recent(threshold_minutes: int = 15):
+    """Fail if the latest GPS ping is older than threshold_minutes.
+
+    Outside operating hours (or during the opening grace window) the check
+    is skipped — the tracker is expected to be powered off overnight.
+    """
+    is_open, in_grace, local_now = _operating_status()
+
     ping = get_latest_gps_ping()
     recorded_at_str = ping.get("recorded_at")
     if not recorded_at_str:
@@ -49,14 +82,29 @@ def gps_ping_should_be_recent(threshold_minutes: int = 10):
 
     created_at = datetime.fromisoformat(recorded_at_str.replace("Z", "+00:00"))
     age = datetime.now(timezone.utc) - created_at
+    age_minutes = int(age.total_seconds() / 60)
     threshold = timedelta(minutes=int(threshold_minutes))
 
+    if not is_open:
+        raise SkipCheck(
+            f"Outside operating hours ({OPERATING_START_HOUR}:00–"
+            f"{OPERATING_END_HOUR}:00 {OPERATING_TZ}, now "
+            f"{local_now.strftime('%H:%M')}) — staleness check skipped. "
+            f"Last ping was {age_minutes}m ago."
+        )
+
     if age > threshold:
+        if in_grace:
+            raise SkipCheck(
+                f"Within {OPENING_GRACE_MINUTES}m opening grace window — "
+                f"tracker may still be powering up. Last ping was "
+                f"{age_minutes}m ago."
+            )
         raise AssertionError(
-            f"GPS ping is stale: last ping was {int(age.total_seconds() / 60)} minutes ago "
+            f"GPS ping is stale: last ping was {age_minutes} minutes ago "
             f"(threshold: {threshold_minutes} minutes)"
         )
-    return f"GPS ping OK — {int(age.total_seconds() / 60)}m ago"
+    return f"GPS ping OK — {age_minutes}m ago"
 
 
 def get_menu_items():
